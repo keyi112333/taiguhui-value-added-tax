@@ -308,6 +308,10 @@ class VatFlow:
                 # 核对不通过：仅记录并提示，不抛异常、不进入分录。
                 self.context.set("vat_status", "failed")
                 return
+            if not flag(self.get("分录录入", True)):
+                logger.info("增值税配置.分录录入=False，本次跳过分录录入")
+                self.context.set("vat_status", "completed")
+                return
             self.write_journal(path)
             self.context.set("vat_status", "completed")
         except Exception:
