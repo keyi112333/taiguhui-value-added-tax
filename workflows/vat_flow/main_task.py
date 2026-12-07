@@ -9,6 +9,7 @@ from core.task_base import TaskBase
 from log.loggingConfig import logger
 from utils.credentials import CredentialNotFoundError, read_windows_credential
 from utils.helpers import get_timestamp
+from utils.period_dialog import RUN_MODE_JOURNAL_ONLY
 from web.browser import BrowserManager
 from workflows.vat_flow.login_task import JDELoginTask
 from workflows.vat_flow.run_report import (
@@ -176,13 +177,20 @@ class VATMainTask(TaskBase):
         shared_path, short_name, code = parse_shared_path(values["共享盘路径"])
         if not shared_path.is_dir():
             raise ConfigError(f"共享盘路径不存在：{shared_path}")
-        template = shared_path / f"增值税计税表 {short_name}.xlsx"
-        if not template.is_file():
-            legacy = shared_path / f"增值税计税表 {short_name}.xls"
-            if legacy.is_file():
-                template = legacy
-            else:
-                raise ConfigError(f"共享盘缺少模板：{template}（或同名 .xls）")
+
+        mode = str(config.get("增值税配置.运行模式", "") or "").strip()
+        template = None
+        if mode == RUN_MODE_JOURNAL_ONLY:
+            # 只分录录入不生成底稿，直接读取共享盘中的历史运行表。
+            logger.info("运行模式=只分录录入，跳过模板校验")
+        else:
+            template = shared_path / f"增值税计税表 {short_name} 模板.xlsx"
+            if not template.is_file():
+                legacy = shared_path / f"增值税计税表 {short_name} 模板.xlsx"
+                if legacy.is_file():
+                    template = legacy
+                else:
+                    raise ConfigError(f"共享盘缺少模板：{template}（或同名 .xls）")
 
         try:
             username, _ = read_windows_credential(values["window凭据"])
@@ -205,7 +213,6 @@ class VATMainTask(TaskBase):
         overrides = {
             "JDE配置.jde_credential_name": values["window凭据"],
             "增值税配置.公司": short_name,
-            "增值税配置.模板文件": str(template),
             "增值税配置.输出目录": str(shared_path),
             "增值税配置.明细账自公司": company,
             "增值税配置.明细账至公司": company,
@@ -214,6 +221,8 @@ class VATMainTask(TaskBase):
             "增值税配置.明细账文件": str(data_dir / f"JDE明细账 {stamp}"),
             "增值税配置.R55GL1005文件": str(data_dir / f"R55GL1005_{stamp}.xlsx"),
         }
+        if template is not None:
+            overrides["增值税配置.模板文件"] = str(template)
         for key, value in overrides.items():
             config.set(key, value)
         logger.info(

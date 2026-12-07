@@ -12,7 +12,7 @@ from config import config
 from init.init import initEnv
 from workflows.vat_flow.main_task import VATMainTask
 from utils.helpers import format_time
-from utils.period_dialog import ask_accounting_period
+from utils.period_dialog import ask_run_params
 
 
 def main():
@@ -34,13 +34,13 @@ def main():
         logger.error(f"配置文件不存在，请检查路径是否正确: {config_path}")
         raise Exception(f"配置文件不存在，请检查路径是否正确: {config_path}")
 
-    # 运行前弹窗输入会计期间：填写值优先，留空或超时按自然月运行。
-    period = ask_accounting_period()
-    config.set("增值税配置.会计期间", period or "")
-    if period:
-        logger.info(f"本次运行会计期间：{period}（弹窗输入）")
-    else:
-        logger.info("未输入会计期间，按自然月运行")
+    # 运行前弹窗输入会计期间与运行模式：会计期间默认当月，模式默认完整运行。
+    params = ask_run_params()
+    config.set("增值税配置.会计期间", params["period"])
+    config.set("增值税配置.运行模式", params["mode"])
+    logger.info(
+        f"本次运行会计期间：{params['period']}，运行模式：{params['mode']}（弹窗输入）"
+    )
 
     # 初始化环境
     initEnv()

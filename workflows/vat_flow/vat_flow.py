@@ -9,6 +9,12 @@ import openpyxl
 from config.config_loader import ConfigError
 from log.loggingConfig import logger
 from utils.helpers import get_timestamp
+from utils.period_dialog import (
+    RUN_MODE_FULL,
+    RUN_MODE_GENERATE_ONLY,
+    RUN_MODE_JOURNAL_ONLY,
+    RUN_MODES,
+)
 from web.JDE.jde_function import (
     create_journal_entry,
     download_gl_movement,
@@ -81,6 +87,13 @@ class VatFlow:
 
     def get(self, key, default=None):
         return self.config.get(f"增值税配置.{key}", default)
+
+    def run_mode(self):
+        """运行模式：弹窗写入优先；未配置时按分录入开关回退到完整/只生成。"""
+        mode = str(self.get("运行模式", "") or "").strip()
+        if mode in RUN_MODES:
+            return mode
+        return RUN_MODE_FULL if flag(self.get("分录录入", True)) else RUN_MODE_GENERATE_ONLY
 
     def accounting_period(self):
         """会计期间首日：显式配置则用配置值，空白按自然月（当月）。"""
@@ -189,23 +202,26 @@ class VatFlow:
             )
         return candidates[0]
 
-    def build_template(self, ledger_path, report_path):
-        """模块三：生成增值税计税表并导入明细账、上月留抵与会计期间。"""
-        template = self.resolve_template()
+    def period_workbook_path(self):
+        """会计期间对应的计税表路径（共享盘/输出目录）。"""
         company = self.get("公司")
         if company is None or not str(company).strip() or re.search(
             r'[<>:"/\\|?*\x00-\x1f]', str(company)
         ):
             raise ConfigError("增值税配置.公司 必填且不能包含文件名非法字符")
-
         period = f"{self.accounting_period():%Y%m}"
         output_dir = Path(self.get("输出目录") or self.config.get_path("output"))
         if not output_dir.is_absolute():
             output_dir = self.config.get_path("output") / output_dir
-        destination = (
+        return (
             output_dir / f"增值税计税表 {str(company).strip()} {period}.xlsx"
         ).resolve()
-        if destination.resolve() in (template.resolve(), Path(ledger_path).resolve()):
+
+    def build_template(self, ledger_path, report_path):
+        """模块三：生成增值税计税表并导入明细账、上月留抵与会计期间。"""
+        template = self.resolve_template()
+        destination = self.period_workbook_path()
+        if destination in (template.resolve(), Path(ledger_path).resolve()):
             raise ConfigError(f"输出文件不能与输入重合：{destination}")
 
         path, rows = build_workbook(
@@ -296,9 +312,26 @@ class VatFlow:
         )
         return batch
 
+    def journal_only(self):
+        """只分录录入：读取共享盘对应期间的历史运行表，仅录入分录并回写批号。"""
+        path = self.period_workbook_path()
+        if not path.is_file():
+            raise ConfigError(
+                f"共享盘未找到会计期间 {self.accounting_period():%Y%m} 的历史运行表：{path}"
+            )
+        logger.info(f"只分录录入：读取历史运行表 {path}")
+        self.context.set("vat_path", path)
+        return self.write_journal(path)
+
     def run(self):
         self.context.set("vat_status", "running")
+        mode = self.run_mode()
+        logger.info(f"本次运行模式：{mode}")
         try:
+            if mode == RUN_MODE_JOURNAL_ONLY:
+                self.journal_only()
+                self.context.set("vat_status", "completed")
+                return
             ledger_path = self.export_ledger()
             report_path = self.export_r55gl1005()
             path = self.build_template(ledger_path, report_path)
@@ -308,8 +341,9 @@ class VatFlow:
                 # 核对不通过：仅记录并提示，不抛异常、不进入分录。
                 self.context.set("vat_status", "failed")
                 return
-            if not flag(self.get("分录录入", True)):
-                logger.info("增值税配置.分录录入=False，本次跳过分录录入")
+            if mode == RUN_MODE_GENERATE_ONLY:
+                # 弹窗运行模式优先于配置的分录录入开关。
+                logger.info("运行模式=只生成运行表，本次跳过分录录入")
                 self.context.set("vat_status", "completed")
                 return
             self.write_journal(path)
